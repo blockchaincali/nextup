@@ -2,15 +2,21 @@
 // asking for JSON so the glasses get predictable, short fields.
 import { config } from './config.js'
 
-export async function llmJson<T>(system: string, user: string, maxTokens = 700): Promise<T> {
+// Reasoning models spend part of max_tokens thinking, so the budget is generous.
+export async function llmJson<T>(system: string, user: string, maxTokens = 1500): Promise<T> {
   let res = await chat(system, user, maxTokens, true)
   // Some providers reject response_format; the prompt already asks for JSON, so retry without it.
   if (res.status === 400 || res.status === 422) res = await chat(system, user, maxTokens, false)
   if (!res.ok) throw new Error(`LLM ${res.status}: ${(await res.text()).slice(0, 300)}`)
-  const data = (await res.json()) as { choices: Array<{ message: { content: string } }> }
-  const text = data.choices[0]?.message.content ?? '{}'
-  const json = text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1)
-  return JSON.parse(json || '{}') as T
+  const data = (await res.json()) as { choices?: Array<{ finish_reason?: string; message?: { content?: string | null } }> }
+  const choice = data.choices?.[0]
+  const text = choice?.message?.content ?? ''
+  const start = text.indexOf('{')
+  const end = text.lastIndexOf('}')
+  // An empty or cut-off reply must fail loudly, not parse as {} and leave every field blank.
+  if (start < 0 || end < start)
+    throw new Error(`LLM gave no JSON (finish_reason=${choice?.finish_reason ?? 'none'}, model=${config.llm.model}): ${text.slice(0, 200) || '(empty)'}`)
+  return JSON.parse(text.slice(start, end + 1)) as T
 }
 
 function chat(system: string, user: string, maxTokens: number, jsonMode: boolean) {

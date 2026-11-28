@@ -14,12 +14,29 @@ export interface TgMessage {
 
 const clients = new Map<string, TelegramClient>()
 
+// Telegram is only needed for a moment (read a chat, send a message). An idle
+// connection keeps GramJS pinging forever, and a dropped one floods the logs
+// with "Error: TIMEOUT", so connections close after a short idle period.
+const IDLE_MS = 3 * 60_000
+const idleTimers = new Map<string, NodeJS.Timeout>()
+
 function newClient(session = ''): TelegramClient {
   const client = new TelegramClient(new StringSession(session), config.telegram.apiId, config.telegram.apiHash, {
     connectionRetries: 3,
   })
   client.setLogLevel('error' as never)
   return client
+}
+
+function closeLater(userId: string, client: TelegramClient) {
+  clearTimeout(idleTimers.get(userId))
+  idleTimers.set(
+    userId,
+    setTimeout(() => {
+      idleTimers.delete(userId)
+      client.disconnect().catch(() => {})
+    }, IDLE_MS).unref(),
+  )
 }
 
 async function clientFor(user: User): Promise<TelegramClient> {
@@ -30,6 +47,7 @@ async function clientFor(user: User): Promise<TelegramClient> {
     clients.set(user.id, client)
   }
   if (!client.connected) await client.connect()
+  closeLater(user.id, client)
   return client
 }
 
@@ -56,7 +74,13 @@ export async function startLogin(userId: string, phone: string): Promise<'app' |
       25_000,
     )
     pending.get(userId)?.client.disconnect().catch(() => {})
-    pending.set(userId, { client, phone, phoneCodeHash: sent.phoneCodeHash, expiresAt: Date.now() + 10 * 60_000 })
+    const entry = { client, phone, phoneCodeHash: sent.phoneCodeHash, expiresAt: Date.now() + 10 * 60_000 }
+    pending.set(userId, entry)
+    setTimeout(() => {
+      if (pending.get(userId) !== entry) return
+      pending.delete(userId)
+      client.disconnect().catch(() => {})
+    }, 10 * 60_000).unref()
     console.log(`[telegram] code sent to ${phone.slice(0, 4)}…${phone.slice(-2)} via ${sent.isCodeViaApp ? 'app' : 'sms'}`)
     return sent.isCodeViaApp ? 'app' : 'sms'
   } catch (e) {
@@ -105,6 +129,7 @@ export async function finishLogin(userId: string, code: string, password?: strin
   }
   const session = (p.client.session as StringSession).save()
   clients.set(userId, p.client)
+  closeLater(userId, p.client)
   pending.delete(userId)
   return session
 }
@@ -135,6 +160,13 @@ export function startQrLogin(userId: string): QrLogin {
   const client = newClient()
   const entry = { status: { state: 'waiting' } as QrLogin, client, startedAt: Date.now(), givePassword: undefined as ((p: string) => void) | undefined }
   qrLogins.set(userId, entry)
+  // GramJS keeps issuing new QR tokens until someone scans one. If nobody does,
+  // stop it and close the connection rather than polling Telegram forever.
+  const abandon = setTimeout(() => {
+    if (entry.status.state === 'done') return
+    entry.status = { state: 'error', error: 'The QR code expired. Start again.' }
+    client.disconnect().catch(() => {})
+  }, 5 * 60_000).unref()
   void (async () => {
     try {
       await client.connect()
@@ -161,11 +193,15 @@ export function startQrLogin(userId: string): QrLogin {
           },
         },
       )
+      clearTimeout(abandon)
       const session = (client.session as StringSession).save()
       clients.set(userId, client)
+      closeLater(userId, client)
       entry.status = { state: 'done', session }
       console.log('[telegram] qr login complete')
     } catch (e) {
+      clearTimeout(abandon)
+      client.disconnect().catch(() => {})
       if (entry.status.state !== 'error') entry.status = { state: 'error', error: friendly((e as Error).message) }
     }
   })()

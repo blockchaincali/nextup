@@ -6,14 +6,19 @@ import http from 'node:http'
 import type { AddressInfo } from 'node:net'
 
 let reply: unknown = {}
+/** Replies used before `reply`, one per request (to script a retry). */
+let queued: unknown[] = []
+let calls = 0
 let lastBody: { response_format?: unknown } = {}
 const server = http.createServer((req, res) => {
   let b = ''
   req.on('data', (c) => (b += c))
   req.on('end', () => {
     lastBody = JSON.parse(b)
+    calls++
+    const next = queued.length ? queued.shift() : reply
     res.setHeader('content-type', 'application/json')
-    res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(reply) } }] }))
+    res.end(JSON.stringify({ choices: [{ message: { content: typeof next === 'string' ? next : JSON.stringify(next) } }] }))
   })
 })
 
@@ -89,4 +94,39 @@ test('blank LLM brief fields are filled from the thread, and the user\'s own com
   assert.match(brief.last, /^They: Thanks! Let's discuss when we meet/)
   assert.match(brief.owe, /^You: Our board approved up to \$40k/)
   assert.match((lastBody as { messages: Array<{ content: string }> }).messages[1]!.content, /The user \(ME in the history\) is Terrafirmassociates <terrafirmassociates@gmail.com>/)
+})
+
+const quoteThread = {
+  async context() {
+    return {
+      mail: [
+        { id: '2', threadId: 't', subject: 'Re: Website rebuild quote', from: 'Me <me@example.com>', date: new Date(Date.now() - 60_000), snippet: "Thanks. Let's go through it when we meet.", fromMe: true },
+        { id: '1', threadId: 't', subject: 'Website rebuild quote', from: 'Daniel <daniel@harborstudio.com>', date: new Date(Date.now() - 120_000), snippet: 'Could you send a revised quote and a rough timeline for phase 2?', fromMe: false },
+      ],
+      chat: [],
+    }
+  },
+  myName: () => 'Me',
+  myEmail: () => 'me@example.com',
+} as unknown as import('../src/sources.js').Sources
+const quoteMeeting = { id: 'q', title: 'Website quote', start: new Date(Date.now() + 600_000).toISOString(), end: new Date(Date.now() + 4200_000).toISOString(), attendees: [{ name: 'Daniel', email: 'daniel@harborstudio.com' }] }
+
+test('a brief with blank last/owe is asked for once more, and the second answer is used', async () => {
+  const { buildBrief } = await import('../src/brief.js')
+  calls = 0
+  queued = [{ company: 'Harbor Studio', last: '', owe: '' }]
+  reply = { company: 'Harbor Studio', last: 'they asked for revised quote', owe: 'You owe: quote + phase 2 timeline', details: [] }
+  const brief = await buildBrief(quoteThread, quoteMeeting, 'Africa/Lagos')
+  assert.equal(calls, 2)
+  assert.equal(brief.last, 'Last: they asked for revised quote')
+  assert.equal(brief.owe, 'You owe: quote + phase 2 timeline')
+})
+
+test('a reply with no JSON falls back to the plain summary instead of a blank brief', async () => {
+  const { buildBrief } = await import('../src/brief.js')
+  queued = []
+  reply = ''
+  const brief = await buildBrief(quoteThread, { ...quoteMeeting, id: 'q2' }, 'Africa/Lagos')
+  assert.match(brief.last, /^You: Thanks/)
+  assert.match(brief.owe, /^They: Could you send a revised quote/)
 })

@@ -82,22 +82,32 @@ export async function buildBrief(sources: Sources, meeting: Meeting, timeZone: s
   if (hasLlm() && (ctx.mail.length || ctx.chat.length)) {
     try {
       const me = sources.myEmail()
-      const out = await llmJson<{ company?: string; last?: string; owe?: string; details?: string[]; suggestions?: string[] }>(
-        BRIEF_SYSTEM,
-        `The user (ME in the history) is ${sources.myName() || 'the account owner'}${me ? ` <${me}>` : ''}.\nMeeting: ${meeting.title}${meeting.location ? `\nWhere: ${meeting.location}` : ''}${meeting.description ? `\nNotes on the event: ${meeting.description}` : ''}\nWhen: ${shortDate(start, timeZone)} ${base.time}\nWith: ${meeting.attendees
-          .map((a) => `${a.name}${a.email ? ` <${a.email}>` : ''}`)
-          .join(', ')}\n\nHistory (newest first):\n${historyText(ctx, timeZone)}`,
-      )
+      const prompt = `The user (ME in the history) is ${sources.myName() || 'the account owner'}${me ? ` <${me}>` : ''}.\nMeeting: ${meeting.title}${meeting.location ? `\nWhere: ${meeting.location}` : ''}${meeting.description ? `\nNotes on the event: ${meeting.description}` : ''}\nWhen: ${shortDate(start, timeZone)} ${base.time}\nWith: ${meeting.attendees
+        .map((a) => `${a.name}${a.email ? ` <${a.email}>` : ''}`)
+        .join(', ')}\n\nHistory (newest first):\n${historyText(ctx, timeZone)}`
+      type Out = { company?: string; last?: string; owe?: string; details?: string[]; suggestions?: string[] }
+      const blank = (o: Out) => !String(o.last ?? '').trim() && !String(o.owe ?? '').trim()
+      let out = await llmJson<Out>(BRIEF_SYSTEM, prompt)
+      // "Last" and "You owe" are the whole point of the brief: ask once more before falling back.
+      if (blank(out)) {
+        console.warn('[brief] model left last/owe blank, retrying:', JSON.stringify(out).slice(0, 300))
+        const again = await llmJson<Out>(BRIEF_SYSTEM, `${prompt}\n\nThe "last" and "owe" fields must not be empty.`)
+        if (!blank(again)) out = again
+        else console.warn('[brief] still blank after retry, using plain summary')
+      }
       // Whatever the model leaves blank is filled from the messages themselves,
       // so a brief is never empty when there is history.
       const plain = plainSummary(ctx, timeZone)
-      const company = notMine(out.company?.trim() ?? '', me) || companyFromEmail(lead?.email)
-      const details = (out.details ?? []).map((d) => String(d).replace(/^[•\-\s]+/, '').trim()).filter(Boolean)
+      const str = (v: unknown) => (typeof v === 'string' ? v.trim() : '')
+      const last = str(out.last)
+      const owe = str(out.owe)
+      const company = notMine(str(out.company), me) || companyFromEmail(lead?.email)
+      const details = (Array.isArray(out.details) ? out.details : []).map((d) => String(d).replace(/^[•\-\s]+/, '').trim()).filter(Boolean)
       return {
         ...base,
         who: whoLine(meeting.attendees, company),
-        last: out.last?.trim() ? fit(`Last: ${out.last.trim().replace(/^last:\s*/i, '')}`, 40) : plain.last,
-        owe: out.owe?.trim() ? fit(out.owe.trim(), 40) : plain.owe,
+        last: last ? fit(`Last: ${last.replace(/^last:\s*/i, '')}`, 40) : plain.last,
+        owe: owe ? fit(owe, 40) : plain.owe,
         details: (details.length ? details : plain.details).slice(0, 3).map((d) => fit(d, 36)),
         suggestions: cleanSuggestions(out.suggestions, defaults),
       }

@@ -12,7 +12,7 @@ queue.start()
 
 if (!process.env.SESSION_SECRET) console.warn('[nextup] SESSION_SECRET not set: phone sessions reset on every restart.')
 console.log(
-  `[nextup] integrations: google=${hasGoogle()} telegram=${hasTelegram()} llm=${hasLlm()} stt=${hasStt()}` +
+  `[nextup] integrations: google=${hasGoogle()} telegram=${hasTelegram()} llm=${hasLlm() ? config.llm.model : false} stt=${hasStt()}` +
     (hasGoogle() ? '' : ' (demo data only)'),
 )
 
