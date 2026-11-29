@@ -2,7 +2,7 @@
 
 **Know who you're meeting before you walk in. Send the follow-up before you reach the car.**
 
-Next Up is an Even G2 app for people with back-to-back in-person meetings: founders, sales and partnerships people, consultants. Ten minutes before a meeting, one glance shows who you're meeting, what they last asked for and what you owe them. Pulling your phone out during a meeting is rude; glancing at your glasses isn't. After the meeting, hold the R1 ring and say one sentence ("send him the revised quote Friday, book a check-in next Tuesday"). Next Up drafts the recap email, the calendar invite and a reminder for yourself, and you approve each with one tap.
+Next Up is an Even G2 app for people with back-to-back in-person meetings: founders, sales and partnerships people, consultants. Ten minutes before a meeting, one glance shows who you're meeting, what they last asked for and what you owe them. Pulling your phone out during a meeting is rude; glancing at your glasses isn't. After the meeting, hold the R1 ring and say one sentence ("send him the revised quote Friday, book a check-in next Tuesday"). Next Up drafts the recap email, the calendar invite and a reminder for yourself, and you approve each with one tap
 
 Built for the **Heads Up** hackathon (Even Realities × TVM Ventures × Daos Hub).
 
